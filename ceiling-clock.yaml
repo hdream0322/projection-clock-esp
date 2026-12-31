@@ -415,7 +415,7 @@ font:
       weight: 500
     id: small
     size: 12
-    glyphs: " !(),-.0123456789CFQRWacegiklnot결고기까다데드떼라로료르메면서선설소손시업에연완운이작재정주중지집찍초취치카택트폰화"
+    glyphs: " !(),-.0123456789BCFOQRTWacegiklnot간게결계고그기길까꽂눌는다데도되두뒤드떼라래러로료르메면모받버비뽑서선설소손시안업에연완운워원을이작재전정주준중지짐집찍초취치카택트튼폰화"
   - file:
       type: gfonts
       family: "Bebas Neue"
@@ -506,7 +506,10 @@ globals:
   - id: ap_since        # Wi-Fi 안내를 시작한 시점
     type: uint32_t
     initial_value: "0"
-  - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운, 8=업데이트 진행률
+  - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운, 8=업데이트 진행률, 9=준비 중 애니메이션, 10=해결 방법 안내
+    type: int
+    initial_value: "0"
+  - id: help_page       # 해결 방법 안내 쪽 번호
     type: int
     initial_value: "0"
   - id: drawn_key       # 마지막으로 그린 내용. 바뀔 때만 다시 그린다.
@@ -557,7 +560,19 @@ interval:
             }
           }
 
-          // Wi-Fi 안내: 핫스팟이 켜진 뒤 10분 동안. 시계를 켜 둘 시간이면 안내와 시간을 번갈아 표시.
+          // 시간을 받기 전: 준비 중 애니메이션. 2분이 넘으면 해결 방법도 번갈아 표시.
+          static uint32_t wait_since = 0;  // 부팅 또는 첫 Wi-Fi 설정을 마친 시점
+          const bool has_wifi = wifi::global_wifi_component->has_sta();
+          if (!now.is_valid()) {
+            const uint32_t waited = millis() - wait_since;
+            const bool late = has_wifi && waited >= 120000;
+            const uint32_t p = waited / 1000 % 18;
+            if (!late) next_view = 9;
+            else if (id(mode).active_index().value_or(0) != 2) next_view = p < 12 ? 10 : 9;
+            id(help_page) = p < 6 ? 0 : 1;
+          }
+
+          // Wi-Fi 안내: 핫스팟이 켜진 뒤 10분 동안(저장된 Wi-Fi가 없으면 계속). 시계를 켜 둘 시간이면 안내와 시간을 번갈아 표시.
           auto *wifi = wifi::global_wifi_component;
           static bool ap_was = false, need_done = false;
           static uint32_t done_since = 0;
@@ -565,16 +580,16 @@ interval:
           const bool ap = wifi->is_ap_active();
           if (ap && !ap_was) { id(ap_since) = ms; need_done = true; }
           ap_was = ap;
-          if (need_done && wifi->is_connected()) { need_done = false; done_since = ms | 1; }
+          if (need_done && wifi->is_connected()) { need_done = false; done_since = ms | 1; wait_since = ms; }
           if (done_since != 0 && ms - done_since < 20000) {
             next_view = 5;
           } else {
             done_since = 0;
-            if (ap && !wifi->is_connected() && ms - id(ap_since) < 600000) {
+            if (ap && !wifi->is_connected() && (ms - id(ap_since) < 600000 || !has_wifi)) {
               const uint32_t p = (ms - id(ap_since)) / 1000 % 36;
               if (p < 12) next_view = 2;
               else if (p < 18) next_view = 4;
-              else if (next_view == 0 || next_view == 6) next_view = p < 30 ? 2 : 4;
+              else if (next_view == 0 || next_view == 6 || next_view == 9) next_view = p < 30 ? 2 : 4;
             }
           }
           // BOOT를 10초 누르면 초기화
@@ -630,6 +645,12 @@ interval:
             add(id(rotate).state);
           }
           if (next_view == 7) add(remain);
+          if (next_view == 9 || next_view == 10) {
+            add(next_view == 9 ? ms / 500 : id(help_page));
+            add(wifi->is_connected());
+            add(id(mirror).state);
+            add(id(rotate).state);
+          }
           if (next_view == 6) {
             add(millis() % 2000 < 1000);  // 1초 켜짐, 1초 꺼짐
             add((now.hour * 60 + now.minute) / 5);
@@ -702,6 +723,28 @@ display:
           char buf[network::IP_ADDRESS_BUFFER_SIZE];
           it.print(64, 56, id(small), TextAlign::CENTER, ip.str_to(buf));
           break;
+        }
+        return;
+      }
+      if (id(view) == 9) {
+        it.print(64, 16, id(small), TextAlign::CENTER, "시계 준비 중");
+        const int on = millis() / 500 % 5;
+        for (int i = 0; i < 5; i++) it.filled_circle(36 + i * 14, 34, i == on ? 4 : 1);
+        it.print(64, 53, id(small), TextAlign::CENTER,
+                 wifi::global_wifi_component->is_connected() ? "시간 받는 중" : "WiFi 연결 중");
+        return;
+      }
+      if (id(view) == 10) {
+        if (id(help_page) == 0) {
+          it.print(64, 8, id(small), TextAlign::CENTER, "연결이 안 되면");
+          it.print(64, 24, id(small), TextAlign::CENTER, "전원을 뽑고");
+          it.print(64, 40, id(small), TextAlign::CENTER, "10초 뒤에");
+          it.print(64, 56, id(small), TextAlign::CENTER, "다시 꽂기");
+        } else {
+          it.print(64, 8, id(small), TextAlign::CENTER, "그래도 안 되면");
+          it.print(64, 24, id(small), TextAlign::CENTER, "BOOT 버튼 10초");
+          it.print(64, 40, id(small), TextAlign::CENTER, "길게 눌러 초기화");
+          it.print(64, 56, id(small), TextAlign::CENTER, "(설정 모두 지워짐)");
         }
         return;
       }
