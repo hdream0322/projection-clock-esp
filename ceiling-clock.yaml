@@ -1,0 +1,696 @@
+# 천장 투사 시계: ESP32-C3 SuperMini + SH1106 128x64 I2C OLED
+# 배선: VDD=3.3, GND=G, SCK=GPIO3, SDA=GPIO4
+esphome:
+  name: ceiling-clock
+  friendly_name: 천장 시계
+
+esp32:
+  variant: esp32c3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+  # 기본값인 USB 로그를 쓰면 이 보드가 부팅 직후 멈춘다 (ESPHome 2026.12.3, 2026-12-31 확인).
+  # 로그는 `esphome logs`로 Wi-Fi를 통해 본다.
+  hardware_uart: UART0
+  id: log_main
+  level: DEBUG
+  initial_level: INFO   # HA의 "로그 수준"에서 바꿀 수 있다
+
+# Wi-Fi 정보는 넣지 않는다. 핫스팟 설정 창에서 입력한 값이 보드에 저장된다.
+wifi:
+  reboot_timeout: 0s   # 공유기가 꺼져도 재부팅하지 않고 시계 유지
+  ap:
+    ssid: "Ceiling-Clock"   # 기성품처럼 비밀번호 없는 설정용 핫스팟
+
+captive_portal:
+
+web_server:
+  version: 3
+  local: true          # 인터넷이 없어도 설정 페이지가 열리도록 내장
+  ota: false           # 설정 페이지로는 펌웨어를 바꿀 수 없게 차단
+  sorting_groups:
+    - id: g_power
+      name: "켜기와 밝기"
+      sorting_weight: 10
+    - id: g_face
+      name: "시계 모양"
+      sorting_weight: 20
+    - id: g_date
+      name: "날짜와 요일"
+      sorting_weight: 30
+    - id: g_proj
+      name: "투사 방향"
+      sorting_weight: 40
+    - id: g_diag
+      name: "상태와 관리"
+      sorting_weight: 50
+
+api:
+  reboot_timeout: 0s   # HA 없이도 계속 작동
+
+ota:
+  - platform: esphome
+    encryption:
+      key: !secret ota_key   # 개발자가 무선 업데이트할 때만 사용
+
+time:
+  - platform: sntp
+    id: clock_time
+    timezone: Asia/Seoul
+    on_time_sync:
+      - text_sensor.template.publish:
+          id: last_sync
+          state: !lambda 'return id(clock_time).now().strftime("%Y-%m-%d %H:%M:%S");'
+      - logger.log:
+          level: INFO
+          format: "시간 동기화 완료"
+
+i2c:
+  sda: GPIO4
+  scl: GPIO3
+  frequency: 400kHz
+
+button:
+  - platform: factory_reset
+    id: do_reset
+  - platform: restart
+    name: "재시작"
+    web_server:
+      sorting_group_id: g_diag
+
+debug:
+  update_interval: 5min
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi 신호"
+    update_interval: 5min
+    web_server:
+      sorting_group_id: g_diag
+  - platform: uptime
+    type: timestamp
+    name: "마지막 부팅"
+    web_server:
+      sorting_group_id: g_diag
+
+text_sensor:
+  - platform: template
+    id: last_sync
+    name: "마지막 시간 동기화"
+    icon: mdi:clock-check-outline
+    entity_category: diagnostic
+    update_interval: never
+    web_server:
+      sorting_group_id: g_diag
+  - platform: debug
+    reset_reason:
+      name: "재시작 원인"
+      web_server:
+        sorting_group_id: g_diag
+  - platform: wifi_info
+    ip_address:
+      name: "IP 주소"
+      web_server:
+        sorting_group_id: g_diag
+    ssid:
+      name: "연결된 Wi-Fi"
+      web_server:
+        sorting_group_id: g_diag
+
+binary_sensor:
+  # BOOT 버튼: 짧게=잠깐 보기/끄기, 10초=초기화 (2초부터 화면에 남은 시간 표시)
+  - platform: gpio
+    id: boot_btn
+    pin:
+      number: GPIO9
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on_off: 30ms
+    on_press:
+      - lambda: id(pressed_at) = millis();
+    on_release:
+      - lambda: |-
+          if (millis() - id(pressed_at) >= 1000) return;  // 길게 누르다 뗀 것은 취소
+          const int v = id(view);
+          if (v == 2 || v == 4) {
+            id(ap_since) = millis() - 600000;             // Wi-Fi 안내 닫기
+          } else if (v == 1 || v == 3) {
+            id(peek_until) = 0;
+            id(forced_off) = id(base_on);
+          } else if (!id(clock_time).now().is_valid()) {
+            id(ap_since) = millis();                      // Wi-Fi 안내 다시 보기
+          } else {
+            id(forced_off) = false;
+            if (!id(base_on)) id(peek_until) = (millis() + 60000) | 1;
+          }
+
+select:
+  - platform: template
+    id: mode
+    name: "표시 모드"
+    icon: mdi:clock-outline
+    options: ["예약", "항상 켜기", "끄기"]
+    initial_option: "예약"
+    optimistic: true
+    restore_value: true
+    web_server:
+      sorting_group_id: g_power
+      sorting_weight: 1
+  - platform: template
+    id: face
+    name: "시계 글꼴"
+    icon: mdi:format-font
+    options: ["디지털 굵게", "디지털 얇게", "길쭉한 고딕", "기본 고딕", "둥근 글씨"]
+    initial_option: "디지털 굵게"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_face
+      sorting_weight: 1
+  - platform: template
+    id: colon
+    name: "가운데 점"
+    icon: mdi:dots-vertical
+    options: ["항상 표시", "깜빡임", "숨김"]
+    initial_option: "항상 표시"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_face
+      sorting_weight: 2
+  - platform: template
+    id: hours
+    name: "시간 형식"
+    icon: mdi:hours-24
+    options: ["24시간", "12시간"]
+    initial_option: "24시간"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_face
+      sorting_weight: 3
+  - platform: template
+    id: date_mode
+    name: "날짜 표시 방식"
+    icon: mdi:calendar
+    options: ["끄기", "시간 아래 작게", "시간과 번갈아 크게"]
+    initial_option: "끄기"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_date
+      sorting_weight: 1
+  - platform: template
+    id: date_what
+    name: "표시할 내용"
+    icon: mdi:calendar-text
+    options: ["날짜와 요일", "날짜만", "요일만"]
+    initial_option: "날짜와 요일"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_date
+      sorting_weight: 2
+  - platform: template
+    id: date_fmt
+    name: "날짜 형식"
+    icon: mdi:calendar-edit
+    options: ["12.31", "12/31", "12월 31일", "DEC 31"]
+    initial_option: "12.31"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_date
+      sorting_weight: 3
+  - platform: template
+    id: wday_fmt
+    name: "요일 형식"
+    icon: mdi:calendar-week
+    options: ["목", "목요일", "THU"]
+    initial_option: "목"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_date
+      sorting_weight: 4
+  - platform: logger
+    name: "로그 수준"
+    web_server:
+      sorting_group_id: g_diag
+
+datetime:
+  - platform: template
+    id: start_at
+    name: "표시 시작"
+    type: time
+    initial_value: "22:00:00"
+    optimistic: true
+    restore_value: true
+    web_server:
+      sorting_group_id: g_power
+      sorting_weight: 2
+  - platform: template
+    id: end_at
+    name: "표시 종료"
+    type: time
+    initial_value: "08:00:00"
+    optimistic: true
+    restore_value: true
+    web_server:
+      sorting_group_id: g_power
+      sorting_weight: 3
+
+number:
+  - platform: template
+    id: brightness
+    name: "밝기"
+    icon: mdi:brightness-6
+    unit_of_measurement: "%"
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 100
+    optimistic: true
+    restore_value: true
+    web_server:
+      sorting_group_id: g_power
+      sorting_weight: 4
+  - platform: template
+    id: date_every
+    name: "번갈아 표시 간격"
+    icon: mdi:timer-outline
+    unit_of_measurement: "s"
+    min_value: 10
+    max_value: 60
+    step: 1
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    web_server:
+      sorting_group_id: g_date
+      sorting_weight: 5
+
+switch:
+  - platform: template
+    id: idle_dot
+    name: "꺼짐 시 점 깜빡임"
+    icon: mdi:circle-small
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    web_server:
+      sorting_group_id: g_power
+      sorting_weight: 5
+  - platform: template
+    id: lead_zero
+    name: "시 앞자리 0 표시"
+    icon: mdi:numeric-0-box-outline
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    web_server:
+      sorting_group_id: g_face
+      sorting_weight: 4
+  - platform: template
+    id: mirror
+    name: "좌우 반전 (투사용)"
+    icon: mdi:flip-horizontal
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    web_server:
+      sorting_group_id: g_proj
+      sorting_weight: 1
+  - platform: template
+    id: rotate
+    name: "180도 회전"
+    icon: mdi:rotate-3d-variant
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    web_server:
+      sorting_group_id: g_proj
+      sorting_weight: 2
+
+font:
+  - file:
+      type: gfonts
+      family: "Noto Sans KR"
+      weight: 500
+    id: small
+    size: 12
+    glyphs: " !()-.0123456789CFQRWacegiklnot결고기까떼라로료르메면서선설소손에연완정주중지집찍초취카택폰화"
+  - file:
+      type: gfonts
+      family: "Bebas Neue"
+      weight: 400
+    id: bebas_l
+    size: 66
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "Bebas Neue"
+      weight: 400
+    id: bebas_s
+    size: 50
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "Roboto Condensed"
+      weight: 700
+    id: gothic_l
+    size: 50
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "Roboto Condensed"
+      weight: 700
+    id: gothic_s
+    size: 46
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "M PLUS Rounded 1c"
+      weight: 800
+    id: rounded_l
+    size: 42
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "M PLUS Rounded 1c"
+      weight: 800
+    id: rounded_s
+    size: 40
+    glyphs: "0123456789"
+  - file:
+      type: gfonts
+      family: "Noto Sans KR"
+      weight: 700
+    id: text_s
+    size: 16
+    glyphs: " ./0123456789월일화수목금토요ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  - file:
+      type: gfonts
+      family: "Noto Sans KR"
+      weight: 700
+    id: text_l
+    size: 26
+    glyphs: " ./0123456789월일화수목금토요ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+qr_code:
+  - id: setup_qr
+    value: "WIFI:T:nopass;S:Ceiling-Clock;;"
+    ecc: LOW
+
+globals:
+  - id: pressed_at
+    type: uint32_t
+    initial_value: "0"
+  - id: peek_until      # 버튼으로 잠깐 보기가 끝나는 시점. 0=아님
+    type: uint32_t
+    initial_value: "0"
+  - id: forced_off      # 버튼으로 끈 상태. 예약 구간이나 모드가 바뀌면 풀린다.
+    type: bool
+    initial_value: "false"
+  - id: base_on         # 설정상 시계를 켤 시간인지
+    type: bool
+    initial_value: "false"
+  - id: reset_remain
+    type: int
+    initial_value: "0"
+  - id: ap_since        # Wi-Fi 안내를 시작한 시점
+    type: uint32_t
+    initial_value: "0"
+  - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운
+    type: int
+    initial_value: "0"
+  - id: drawn_key       # 마지막으로 그린 내용. 바뀔 때만 다시 그린다.
+    type: uint32_t
+    initial_value: "0"
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          auto now = id(clock_time).now();
+          int next_view = 0;
+          if (now.is_valid()) {
+            const int mode_i = id(mode).active_index().value_or(0);  // 0=예약 1=항상 켜기 2=끄기
+            const int t = now.hour * 60 + now.minute;
+            const int s = id(start_at).hour * 60 + id(start_at).minute;
+            const int e = id(end_at).hour * 60 + id(end_at).minute;
+            // 시작과 종료가 같으면 하루 종일 표시
+            const bool in_window = s == e || (s < e ? (t >= s && t < e) : (t >= s || t < e));
+            const bool base = mode_i == 1 || (mode_i == 0 && in_window);
+            static int mode_was = -1;
+            if (base != id(base_on) || mode_i != mode_was) {
+              id(forced_off) = false;
+              id(peek_until) = 0;
+            }
+            id(base_on) = base;
+            mode_was = mode_i;
+            if (id(peek_until) != 0 && (int32_t) (id(peek_until) - millis()) <= 0) id(peek_until) = 0;
+            if ((base && !id(forced_off)) || id(peek_until) != 0) {
+              next_view = 1;
+              // 번갈아 표시: 간격마다 마지막 4초 동안 날짜
+              const int every = (int) id(date_every).state;
+              if (id(date_mode).active_index().value_or(0) == 2 && now.timestamp % every >= every - 4)
+                next_view = 3;
+            } else if (mode_i == 0 && !base && id(idle_dot).state) {
+              next_view = 6;  // 예약 시간 밖: 작동 중임을 알리는 점
+            }
+          }
+
+          // Wi-Fi 안내: 핫스팟이 켜진 뒤 10분 동안. 시계를 켜 둘 시간이면 안내와 시간을 번갈아 표시.
+          auto *wifi = wifi::global_wifi_component;
+          static bool ap_was = false, need_done = false;
+          static uint32_t done_since = 0;
+          const uint32_t ms = millis();
+          const bool ap = wifi->is_ap_active();
+          if (ap && !ap_was) { id(ap_since) = ms; need_done = true; }
+          ap_was = ap;
+          if (need_done && wifi->is_connected()) { need_done = false; done_since = ms | 1; }
+          if (done_since != 0 && ms - done_since < 20000) {
+            next_view = 5;
+          } else {
+            done_since = 0;
+            if (ap && !wifi->is_connected() && ms - id(ap_since) < 600000) {
+              const uint32_t p = (ms - id(ap_since)) / 1000 % 36;
+              if (p < 12) next_view = 2;
+              else if (p < 18) next_view = 4;
+              else if (next_view == 0 || next_view == 6) next_view = p < 30 ? 2 : 4;
+            }
+          }
+          // BOOT를 10초 누르면 초기화
+          int remain = 0;
+          static bool resetting = false;
+          if (id(boot_btn).state || resetting) {
+            const uint32_t held = ms - id(pressed_at);
+            if (held >= 2000 || resetting) {
+              next_view = 7;
+              remain = resetting || held >= 10000 ? 0 : (10999 - held) / 1000;
+              if (remain == 0) {
+                static bool pressed = false;
+                if (resetting && !pressed) {  // "초기화 중"을 한 번 그린 다음 실행
+                  pressed = true;
+                  id(do_reset).press();
+                }
+                resetting = true;
+              }
+            }
+          }
+          id(reset_remain) = remain;
+          const bool guide = next_view == 2 || next_view == 4 || next_view == 5 || next_view == 7;
+
+          static int last_contrast = -1;
+          // QR 화면: 어둡게 해서 카메라 노출을 늘리고 주사율을 올려 검은 줄을 줄인다.
+          const int contrast = guide ? 3 : (int) id(brightness).state;
+          if (contrast != last_contrast) {
+            id(oled).write_byte(0x00, 0xD5);  // 발진 주파수 / 분주비
+            id(oled).write_byte(0x00, guide ? 0xF0 : 0x80);
+            id(oled).set_contrast(contrast / 100.0f);
+            last_contrast = contrast;
+          }
+
+          uint32_t key = next_view + 1;
+          auto add = [&](uint32_t v) { key = key * 31 + v; };
+          if (next_view == 1 || next_view == 3) {
+            add(now.hour * 60 + now.minute);
+            add(now.day_of_year);
+            add(id(face).active_index().value_or(0));
+            add(id(colon).active_index().value_or(0));
+            add(id(colon).active_index().value_or(0) == 1 && next_view == 1 ? now.second % 2 : 0);
+            add(id(hours).active_index().value_or(0));
+            add(id(date_mode).active_index().value_or(0));
+            add(id(date_what).active_index().value_or(0));
+            add(id(date_fmt).active_index().value_or(0));
+            add(id(wday_fmt).active_index().value_or(0));
+            add(id(lead_zero).state);
+            add(id(mirror).state);
+            add(id(rotate).state);
+          }
+          if (next_view == 7) add(remain);
+          if (next_view == 6) {
+            add(millis() % 2000 < 1000);  // 1초 켜짐, 1초 꺼짐
+            add((now.hour * 60 + now.minute) / 5);
+            add(id(mirror).state);
+            add(id(rotate).state);
+          }
+          if (key == id(drawn_key)) return;
+          id(drawn_key) = key;
+          id(view) = next_view;
+          if (next_view == 0) {
+            id(oled).turn_off();
+            return;
+          }
+          // 방향은 OLED 자체 기능으로 바꾼다. QR은 직접 찍으므로 항상 정방향.
+          const bool m = !guide && id(mirror).state, r = !guide && id(rotate).state;
+          id(oled).write_byte(0x00, m == r ? 0xA1 : 0xA0);
+          id(oled).write_byte(0x00, r ? 0xC0 : 0xC8);
+          id(oled).update();
+          id(oled).turn_on();
+
+display:
+  - platform: ssd1306_i2c
+    id: oled
+    model: "SH1106 128x64"
+    address: 0x3C
+    update_interval: never
+    lambda: |-
+      if (id(view) == 2) {
+        // 밝은 바탕에 어두운 QR이 인식이 잘 된다.
+        it.filled_rectangle(0, 0, 64, 64);
+        const int q = (64 - 2 * id(setup_qr).get_size()) / 2;
+        it.qr_code(q, q, id(setup_qr), COLOR_OFF, 2);
+        it.print(97, 8, id(small), TextAlign::CENTER, "카메라로");
+        it.print(97, 24, id(small), TextAlign::CENTER, "QR 찍고");
+        it.print(97, 40, id(small), TextAlign::CENTER, "집 WiFi");
+        it.print(97, 56, id(small), TextAlign::CENTER, "고르기");
+        return;
+      }
+      if (id(view) == 7) {
+        if (id(reset_remain) == 0) {
+          it.print(64, 32, id(small), TextAlign::CENTER, "초기화 중...");
+          return;
+        }
+        it.print(64, 9, id(small), TextAlign::CENTER, "초기화까지");
+        it.printf(64, 32, id(text_l), TextAlign::CENTER, "%d", id(reset_remain));
+        it.print(64, 55, id(small), TextAlign::CENTER, "손 떼면 취소");
+        return;
+      }
+      if (id(view) == 4) {
+        it.print(64, 8, id(small), TextAlign::CENTER, "1. 폰 WiFi 에서");
+        it.print(64, 24, id(small), TextAlign::CENTER, "Ceiling-Clock 연결");
+        it.print(64, 40, id(small), TextAlign::CENTER, "2. 집 WiFi 선택");
+        it.print(64, 56, id(small), TextAlign::CENTER, "(192.168.4.1)");
+        return;
+      }
+      if (id(view) == 5) {
+        it.print(64, 8, id(small), TextAlign::CENTER, "WiFi 연결 완료!");
+        it.print(64, 24, id(small), TextAlign::CENTER, "설정 주소");
+        it.print(64, 40, id(small), TextAlign::CENTER, "ceiling-clock.local");
+        for (auto &ip : wifi::global_wifi_component->get_ip_addresses()) {
+          if (!ip.is_ip4()) continue;
+          char buf[network::IP_ADDRESS_BUFFER_SIZE];
+          it.print(64, 56, id(small), TextAlign::CENTER, ip.str_to(buf));
+          break;
+        }
+        return;
+      }
+      if (id(view) != 1 && id(view) != 3 && id(view) != 6) return;
+      auto now = id(clock_time).now();
+
+      // 번인 완화: 5분마다 최대 3픽셀 이동
+      static const int8_t SHIFT[8][2] = {{0,0},{2,-2},{-3,1},{3,3},{-1,-3},{1,2},{-2,-1},{-3,3}};
+      const int step = ((now.hour * 60 + now.minute) / 5) % 8;
+      const int sx = SHIFT[step][0], sy = SHIFT[step][1];
+
+      if (id(view) == 6) {
+        if (millis() % 2000 < 1000) it.filled_rectangle(62 + sx, 30 + sy, 4, 4);
+        return;
+      }
+
+      // 날짜와 요일 문자열
+      static const char *const MON[12] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
+      static const char *const DOW[3][7] = {
+        {"일","월","화","수","목","금","토"},
+        {"일요일","월요일","화요일","수요일","목요일","금요일","토요일"},
+        {"SUN","MON","TUE","WED","THU","FRI","SAT"}};
+      const int what = id(date_what).active_index().value_or(0);
+      char date[24] = "";
+      switch (id(date_fmt).active_index().value_or(0)) {
+        case 1: snprintf(date, sizeof(date), "%d/%d", now.month, now.day_of_month); break;
+        case 2: snprintf(date, sizeof(date), "%d월 %d일", now.month, now.day_of_month); break;
+        case 3: snprintf(date, sizeof(date), "%s %d", MON[(now.month - 1) % 12], now.day_of_month); break;
+        default: snprintf(date, sizeof(date), "%d.%d", now.month, now.day_of_month);
+      }
+      const char *wday = DOW[id(wday_fmt).active_index().value_or(0)][(now.day_of_week - 1) % 7];
+
+      if (id(view) == 3) {
+        const int cx = 64 + (sx > 1 ? 1 : sx < -1 ? -1 : sx);
+        if (what == 0) {
+          it.print(cx, 17 + sy / 2, id(text_l), TextAlign::CENTER, date);
+          it.print(cx, 47 + sy / 2, id(text_l), TextAlign::CENTER, wday);
+        } else {
+          it.print(cx, 32 + sy, id(text_l), TextAlign::CENTER, what == 1 ? date : wday);
+        }
+        return;
+      }
+
+      const bool compact = id(date_mode).active_index().value_or(0) == 1;
+      const int font_i = id(face).active_index().value_or(0);
+      const int W = 25, H = compact ? 36 : 54;
+      const int T = font_i == 1 ? 4 : compact ? 6 : 7;
+      int h = now.hour;
+      if (id(hours).active_index().value_or(0) == 1) h = h % 12 == 0 ? 12 : h % 12;
+      const bool blank = h < 10 && !id(lead_zero).state;
+      const int ox = 5 + sx - (blank ? 14 : 0);
+      const int oy = compact ? 3 + sy / 2 : 5 + sy;
+
+      // 비트 0~6 = 세그먼트 a~g
+      static const uint8_t SEG[10] = {0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F};
+      font::Font *const FONTS[3][2] = {{id(bebas_l), id(bebas_s)}, {id(gothic_l), id(gothic_s)}, {id(rounded_l), id(rounded_s)}};
+      static const uint8_t CAP[3][2] = {{46,35},{36,33},{32,30}};  // 숫자 높이
+      auto digit = [&](int x, int n) {
+        x += ox;
+        if (font_i >= 2) {
+          const int cap = CAP[font_i - 2][compact];
+          it.printf(x + W / 2, oy + (H + cap) / 2, FONTS[font_i - 2][compact], TextAlign::BASELINE_CENTER, "%d", n);
+          return;
+        }
+        const uint8_t s = SEG[n];
+        if (n == 1) x -= 6;  // 1이 오른쪽 숫자에 붙어 보이지 않게
+        if (s & 1)  it.filled_rectangle(x, oy, W, T);
+        if (s & 2)  it.filled_rectangle(x + W - T, oy, T, H / 2);
+        if (s & 4)  it.filled_rectangle(x + W - T, oy + H / 2, T, H / 2);
+        if (s & 8)  it.filled_rectangle(x, oy + H - T, W, T);
+        if (s & 16) it.filled_rectangle(x, oy + H / 2, T, H / 2);
+        if (s & 32) it.filled_rectangle(x, oy, T, H / 2);
+        if (s & 64) it.filled_rectangle(x, oy + (H - T) / 2, W, T);
+      };
+      if (!blank) digit(0, h / 10);
+      digit(28, h % 10);
+      digit(65, now.minute / 10);
+      digit(93, now.minute % 10);
+      const int colon_i = id(colon).active_index().value_or(0);
+      if (colon_i == 0 || (colon_i == 1 && now.second % 2 == 0)) {
+        it.filled_rectangle(ox + 56, oy + H * 14 / 54, 6, 6);
+        it.filled_rectangle(ox + 56, oy + H - H * 14 / 54 - 6, 6, 6);
+      }
+      if (compact) {
+        char line[40];
+        snprintf(line, sizeof(line), what == 0 ? "%s %s" : "%s", what == 2 ? wday : date, wday);
+        it.print(64 + sx, 53 + sy / 2, id(text_s), TextAlign::CENTER, line);
+      }

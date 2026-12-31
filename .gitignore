@@ -1,0 +1,11 @@
+# 키·비밀번호
+secrets.yaml
+.env
+
+# 빌드 결과
+.esphome/
+*.log
+
+.DS_Store
+node_modules/
+vendor/
