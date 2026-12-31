@@ -415,7 +415,7 @@ font:
       weight: 500
     id: small
     size: 12
-    glyphs: " !(),-.0123456789BCFOQRTWacegiklnot간게결계고그기길까꽂눌는다데도되두뒤드떼라래러로료르메면모받버비뽑서선설소손시안업에연완운워원을이작재전정주준중지짐집찍초취치카택트튼폰화"
+    glyphs: " !(),-.0123456789BCFOQRTWacegiklnot가간같게결계고공그기길까꽂꿨나넷눌는다데도되됨두뒤드떼라래러로료르를리메면모밀바받버번비뽑서선설소손시안업에연완운워원유으은을이인있작잠재전정져주준중지짐집찍초취치카켜택터트튼폰하호화확"
   - file:
       type: gfonts
       family: "Bebas Neue"
@@ -509,7 +509,7 @@ globals:
   - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운, 8=업데이트 진행률, 9=준비 중 애니메이션, 10=해결 방법 안내
     type: int
     initial_value: "0"
-  - id: help_page       # 해결 방법 안내 쪽 번호
+  - id: help_page       # 해결 방법 안내: 0=공유기 확인, 1=인터넷 확인, 2=전원 다시 꽂기, 3=초기화
     type: int
     initial_value: "0"
   - id: drawn_key       # 마지막으로 그린 내용. 바뀔 때만 다시 그린다.
@@ -566,10 +566,13 @@ interval:
           if (!now.is_valid()) {
             const uint32_t waited = millis() - wait_since;
             const bool late = has_wifi && waited >= 120000;
-            const uint32_t p = waited / 1000 % 18;
+            // Wi-Fi가 연결된 상태라면 초기화해도 소용없으므로 초기화는 안내하지 않는다.
+            const bool online = wifi::global_wifi_component->is_connected();
+            const int pages = online ? 2 : 3;
+            const int p = waited / 6000 % (pages + 1);  // 안내 뒤에 애니메이션 한 번
             if (!late) next_view = 9;
-            else if (id(mode).active_index().value_or(0) != 2) next_view = p < 12 ? 10 : 9;
-            id(help_page) = p < 6 ? 0 : 1;
+            else if (id(mode).active_index().value_or(0) != 2) next_view = p < pages ? 10 : 9;
+            id(help_page) = p == 0 ? (online ? 1 : 0) : p + 1;
           }
 
           // Wi-Fi 안내: 핫스팟이 켜진 뒤 10분 동안(저장된 Wi-Fi가 없으면 계속). 시계를 켜 둘 시간이면 안내와 시간을 번갈아 표시.
@@ -735,17 +738,13 @@ display:
         return;
       }
       if (id(view) == 10) {
-        if (id(help_page) == 0) {
-          it.print(64, 8, id(small), TextAlign::CENTER, "연결이 안 되면");
-          it.print(64, 24, id(small), TextAlign::CENTER, "전원을 뽑고");
-          it.print(64, 40, id(small), TextAlign::CENTER, "10초 뒤에");
-          it.print(64, 56, id(small), TextAlign::CENTER, "다시 꽂기");
-        } else {
-          it.print(64, 8, id(small), TextAlign::CENTER, "그래도 안 되면");
-          it.print(64, 24, id(small), TextAlign::CENTER, "BOOT 버튼 10초");
-          it.print(64, 40, id(small), TextAlign::CENTER, "길게 눌러 초기화");
-          it.print(64, 56, id(small), TextAlign::CENTER, "(설정 모두 지워짐)");
-        }
+        static const char *const HELP[4][4] = {
+          {"WiFi 연결 안 됨", "공유기가 켜져", "있는지 확인하고", "잠시 기다리기"},
+          {"인터넷 연결 안 됨", "폰도 같은 WiFi 로", "인터넷이 되는지", "확인하기"},
+          {"그래도 안 되면", "전원을 뽑고", "10초 뒤에", "다시 꽂기"},
+          {"공유기나 비밀번호를", "바꿨으면 BOOT 10초", "길게 눌러 초기화", "(설정 모두 지워짐)"}};
+        for (int i = 0; i < 4; i++)
+          it.print(64, 8 + i * 16, id(small), TextAlign::CENTER, HELP[id(help_page) & 3][i]);
         return;
       }
       if (id(view) != 1 && id(view) != 3 && id(view) != 6) return;
