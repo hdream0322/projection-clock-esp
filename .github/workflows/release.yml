@@ -1,0 +1,38 @@
+# v1.2.3 형식의 태그를 푸시하면 펌웨어를 빌드해 Release에 올린다.
+# 시계는 최신 Release의 manifest.json을 보고 스스로 업데이트한다.
+name: 펌웨어 릴리스
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ESPHOME_VERSION: 2026.12.3
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: ESPHome 설치
+        run: pipx install "esphome==$ESPHOME_VERSION"
+      - name: 빌드
+        run: esphome -s version "${TAG#v}" compile ceiling-clock.yaml
+      - name: 배포 파일 만들기
+        run: |
+          mkdir dist
+          cp .esphome/build/ceiling-clock/build/firmware.ota.bin dist/ceiling-clock.ota.bin
+          cp .esphome/build/ceiling-clock/build/firmware.factory.bin dist/ceiling-clock.factory.bin
+          url="https://github.com/$GITHUB_REPOSITORY/releases"
+          jq -n --arg v "${TAG#v}" --arg md5 "$(md5sum dist/ceiling-clock.ota.bin | cut -d' ' -f1)" \
+            --arg path "$url/download/$TAG/ceiling-clock.ota.bin" --arg rel "$url/tag/$TAG" \
+            '{name: "천장 시계", version: $v, builds: [{chipFamily: "ESP32-C3",
+              ota: {path: $path, md5: $md5, release_url: $rel}}]}' > dist/manifest.json
+          cat dist/manifest.json
+      - name: Release 게시
+        run: gh release create "$TAG" dist/* --title "$TAG" --generate-notes

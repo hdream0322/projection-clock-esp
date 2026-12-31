@@ -1,8 +1,14 @@
 # 천장 투사 시계: ESP32-C3 SuperMini + SH1106 128x64 I2C OLED
 # 배선: VDD=3.3, GND=G, SCK=GPIO3, SDA=GPIO4
+substitutions:
+  version: dev         # GitHub Actions가 릴리스 태그의 버전으로 바꿔 빌드한다
+
 esphome:
   name: ceiling-clock
   friendly_name: 천장 시계
+  project:
+    name: hdream0322.projection-clock
+    version: ${version}
 
 esp32:
   variant: esp32c3
@@ -50,10 +56,53 @@ web_server:
 api:
   reboot_timeout: 0s   # HA 없이도 계속 작동
 
+# GitHub Release에서 새 펌웨어를 직접 받아 설치한다.
+http_request:
+  verify_ssl: true
+  timeout: 15s
+  buffer_size_rx: 4096   # GitHub 릴리스 주소는 매우 긴 주소로 넘겨주므로 기본값(512)으로는 부족
+  buffer_size_tx: 2048
+
 ota:
-  - platform: esphome
-    encryption:
-      key: !secret ota_key   # 개발자가 무선 업데이트할 때만 사용
+  - platform: http_request
+    id: ota_http
+    on_begin:
+      - lambda: |-
+          id(ota_percent) = 0;
+          id(show_ota).execute();
+    on_progress:
+      - lambda: |-
+          id(ota_percent) = (int) x;
+          id(show_ota).execute();
+    on_end:
+      - lambda: |-
+          id(ota_percent) = 100;
+          id(show_ota).execute();
+    on_error:
+      - lambda: |-
+          id(next_auto_update) = (millis() + 3600000) | 1;  // 실패하면 1시간 뒤 재시도
+          id(drawn_key) = 0;                                 // 원래 화면으로 복귀
+
+update:
+  - platform: http_request
+    id: fw_update
+    name: "펌웨어 업데이트"
+    source: https://github.com/hdream0322/projection-clock-esp/releases/latest/download/manifest.json
+    update_interval: 1h
+    web_server:
+      sorting_group_id: g_diag
+
+script:
+  # 설치 중에는 일반 화면 갱신이 멈추므로 진행률을 직접 그린다.
+  - id: show_ota
+    then:
+      - lambda: |-
+          const bool m = id(mirror).state, r = id(rotate).state;
+          id(view) = 8;
+          id(oled).write_byte(0x00, m == r ? 0xA1 : 0xA0);
+          id(oled).write_byte(0x00, r ? 0xC0 : 0xC8);
+          id(oled).update();
+          id(oled).turn_on();
 
 time:
   - platform: sntp
@@ -304,6 +353,15 @@ number:
 
 switch:
   - platform: template
+    id: auto_update
+    name: "자동 업데이트"
+    icon: mdi:update
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    web_server:
+      sorting_group_id: g_diag
+  - platform: template
     id: idle_dot
     name: "꺼짐 시 점 깜빡임"
     icon: mdi:circle-small
@@ -351,7 +409,7 @@ font:
       weight: 500
     id: small
     size: 12
-    glyphs: " !()-.0123456789CFQRWacegiklnot결고기까떼라로료르메면서선설소손에연완정주중지집찍초취카택폰화"
+    glyphs: " !(),-.0123456789CFQRWacegiklnot결고기까다데드떼라로료르메면서선설소손시업에연완운이작재정주중지집찍초취치카택트폰화"
   - file:
       type: gfonts
       family: "Bebas Neue"
@@ -407,7 +465,7 @@ font:
       weight: 700
     id: text_l
     size: 26
-    glyphs: " ./0123456789월일화수목금토요ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    glyphs: " ./0123456789월일화수목금토요ABCDEFGHIJKLMNOPQRSTUVWXYZ%"
 
 qr_code:
   - id: setup_qr
@@ -415,6 +473,12 @@ qr_code:
     ecc: LOW
 
 globals:
+  - id: ota_percent
+    type: int
+    initial_value: "0"
+  - id: next_auto_update  # 자동 업데이트 재시도 시점. 0=바로 가능
+    type: uint32_t
+    initial_value: "0"
   - id: pressed_at
     type: uint32_t
     initial_value: "0"
@@ -433,7 +497,7 @@ globals:
   - id: ap_since        # Wi-Fi 안내를 시작한 시점
     type: uint32_t
     initial_value: "0"
-  - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운
+  - id: view            # 0=꺼짐, 1=시계, 2=설정 QR, 3=날짜 크게, 4=설정 방법, 5=연결 완료, 6=유휴 점, 7=초기화 카운트다운, 8=업데이트 진행률
     type: int
     initial_value: "0"
   - id: drawn_key       # 마지막으로 그린 내용. 바뀔 때만 다시 그린다.
@@ -441,6 +505,17 @@ globals:
     initial_value: "0"
 
 interval:
+  # 자동 업데이트: 시계를 보여 주지 않을 때 설치한다. 항상 켜기라면 낮 12시대에 설치한다.
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (!id(auto_update).state || id(fw_update).state != update::UPDATE_STATE_AVAILABLE) return;
+          if (id(fw_update).update_info.current_version == "dev") return;  // 직접 빌드한 시험판은 유지
+          if (id(next_auto_update) != 0 && (int32_t) (id(next_auto_update) - millis()) > 0) return;
+          auto now = id(clock_time).now();
+          if (!now.is_valid() || id(peek_until) != 0 || (id(base_on) && now.hour != 12)) return;
+          id(next_auto_update) = (millis() + 3600000) | 1;
+          id(fw_update).perform(false);
   - interval: 100ms
     then:
       - lambda: |-
@@ -578,6 +653,14 @@ display:
         it.print(97, 24, id(small), TextAlign::CENTER, "QR 찍고");
         it.print(97, 40, id(small), TextAlign::CENTER, "집 WiFi");
         it.print(97, 56, id(small), TextAlign::CENTER, "고르기");
+        return;
+      }
+      if (id(view) == 8) {
+        const int p = id(ota_percent);
+        it.print(64, 9, id(small), TextAlign::CENTER, p >= 100 ? "설치 완료, 재시작" : "업데이트 다운로드 중");
+        it.printf(64, 32, id(text_l), TextAlign::CENTER, "%d%%", p);
+        it.rectangle(8, 51, 112, 10);
+        it.filled_rectangle(10, 53, 108 * p / 100, 6);
         return;
       }
       if (id(view) == 7) {

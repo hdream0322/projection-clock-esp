@@ -20,14 +20,23 @@ Home Assistant에 연결할 수 있고, 없어도 혼자 작동한다.
 
 ## 설치
 
+[최신 Release](https://github.com/hdream0322/projection-clock-esp/releases/latest)에서 `ceiling-clock.factory.bin`을 받아 USB로 한 번만 설치한다.
+Chrome이나 Edge에서 [ESPHome Web](https://web.esphome.io)을 열고 보드를 연결한 뒤 파일을 고르면 된다.
+
+직접 빌드하려면:
+
 ```bash
 uv tool install esphome        # 2026.12.3에서 확인
-cp secrets.yaml.example secrets.yaml
-openssl rand -base64 32        # 나온 값을 secrets.yaml의 ota_key에 넣기
 esphome run ceiling-clock.yaml
 ```
 
-첫 설치는 USB로 한다. 이후에는 Wi-Fi로 업데이트할 수 있다.
+## 업데이트
+
+시계가 1시간마다 새 Release를 확인한다. `자동 업데이트`가 켜져 있으면(기본값) 시계를 보여 주지 않는 시간에 설치하고,
+`항상 켜기`라면 낮 12시대에 설치한다. 설치 중에는 OLED에 진행률이 나온다.
+끄면 Home Assistant나 설정 페이지에서 직접 설치할 수 있다. 직접 빌드한 `dev` 버전은 자동으로 업데이트하지 않는다.
+
+새 버전을 배포하려면 `v1.2.3` 형식의 태그를 푸시한다. GitHub Actions가 빌드해서 Release에 올린다.
 
 ## Wi-Fi 연결
 
@@ -44,6 +53,7 @@ esphome run ceiling-clock.yaml
 - 글꼴 5종, 가운데 점 깜빡임, 12·24시간, 날짜와 요일
 - 투사용 좌우 반전과 180도 회전
 - 번인 완화: 예약 시간 밖에는 점만 깜빡이고, 숫자 위치를 5분마다 조금씩 이동
+- GitHub Release 자동 업데이트
 - 재시작 버튼, 재시작 원인, 마지막 시간 동기화, Wi-Fi 신호, 로그 수준 조절
 
 ### BOOT 버튼
