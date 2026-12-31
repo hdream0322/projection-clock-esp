@@ -138,6 +138,12 @@ sensor:
     update_interval: 5min
     web_server:
       sorting_group_id: g_diag
+  - platform: internal_temperature
+    name: "칩 온도"        # 방 온도가 아니라 ESP32 칩 내부 온도
+    entity_category: diagnostic
+    update_interval: 1min
+    web_server:
+      sorting_group_id: g_diag
   - platform: uptime
     type: timestamp
     name: "마지막 부팅"
@@ -473,6 +479,9 @@ qr_code:
     ecc: LOW
 
 globals:
+  - id: colon_on
+    type: bool
+    initial_value: "true"
   - id: ota_percent
     type: int
     initial_value: "0"
@@ -606,7 +615,11 @@ interval:
             add(now.day_of_year);
             add(id(face).active_index().value_or(0));
             add(id(colon).active_index().value_or(0));
-            add(id(colon).active_index().value_or(0) == 1 && next_view == 1 ? now.second % 2 : 0);
+            // 깜빡임: 매초 시작에 맞춰 0.5초 켜짐, 0.5초 꺼짐
+            struct timeval tv;
+            gettimeofday(&tv, nullptr);
+            id(colon_on) = tv.tv_usec < 500000;
+            add(id(colon).active_index().value_or(0) == 1 && next_view == 1 ? id(colon_on) : 0);
             add(id(hours).active_index().value_or(0));
             add(id(date_mode).active_index().value_or(0));
             add(id(date_what).active_index().value_or(0));
@@ -768,7 +781,7 @@ display:
       digit(65, now.minute / 10);
       digit(93, now.minute % 10);
       const int colon_i = id(colon).active_index().value_or(0);
-      if (colon_i == 0 || (colon_i == 1 && now.second % 2 == 0)) {
+      if (colon_i == 0 || (colon_i == 1 && id(colon_on))) {
         it.filled_rectangle(ox + 56, oy + H * 14 / 54, 6, 6);
         it.filled_rectangle(ox + 56, oy + H - H * 14 / 54 - 6, 6, 6);
       }

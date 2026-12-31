@@ -36,7 +36,7 @@ esphome run ceiling-clock.yaml
 `항상 켜기`라면 낮 12시대에 설치한다. 설치 중에는 OLED에 진행률이 나온다.
 끄면 Home Assistant나 설정 페이지에서 직접 설치할 수 있다. 직접 빌드한 `dev` 버전은 자동으로 업데이트하지 않는다.
 
-새 버전을 배포하려면 `v1.2.3` 형식의 태그를 푸시한다. GitHub Actions가 빌드해서 Release에 올린다.
+새 버전을 배포하려면 `release-notes/v1.2.3.md`에 개선된 점을 간단히 적어 커밋하고, 같은 이름의 태그를 푸시한다. GitHub Actions가 빌드해서 Release에 올린다.
 
 ## Wi-Fi 연결
 

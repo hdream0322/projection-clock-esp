@@ -19,6 +19,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+      - name: 릴리스 설명 확인
+        run: test -s "release-notes/$TAG.md" || { echo "::error::release-notes/$TAG.md에 개선된 점을 적어 주세요"; exit 1; }
       - name: ESPHome 설치
         run: pipx install "esphome==$ESPHOME_VERSION"
       - name: 빌드
@@ -35,4 +37,4 @@ jobs:
               ota: {path: $path, md5: $md5, release_url: $rel}}]}' > dist/manifest.json
           cat dist/manifest.json
       - name: Release 게시
-        run: gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+        run: gh release create "$TAG" dist/* --title "$TAG" --notes-file "release-notes/$TAG.md" --generate-notes
